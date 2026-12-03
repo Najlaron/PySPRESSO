@@ -66,6 +66,21 @@ from pyspresso_app.core.html_reporter import (
             example="e.g.: m/z, RT [min]",
         ),
         ParameterDef(
+                    name="batch_source",
+                    type="str",
+                    required=False,
+                    default="None",
+                    label="Batch source",
+                    help=(
+                        "None treats all samples as one batch. Enter a column name "
+                        "from the batch-information table, for example Batch. "
+                        "To extract batch labels from filenames, enter a dictionary "
+                        "such as {'column': 'File Name', 'regex': '_Batch_([^_]+)'}. "
+                        "The regex must contain exactly one capture group."
+                    ),
+                    example="Batch",
+        ),
+        ParameterDef(
             name="datetime_format",
             type="str",
             required=False,
@@ -159,7 +174,7 @@ def initializer_compound_discoverer(
     data_prefix="Area:",
     cpdID_from_column=False,
     cpdID_columns=None,
-    more_batches=False,
+    batch_source=None,
     datetime_format="%d.%m.%Y %H:%M",
     qc_samples_distinguisher="Quality Control",
     blank_samples_distinguisher="Blank",
@@ -242,18 +257,110 @@ def initializer_compound_discoverer(
         batch_info_input_file_name=batch_info_input_file_name,
     )
 
-    # Reorder samples.
-    if more_batches:
-        raise NotImplementedError(
-            "Multiple-batch initialization is not implemented yet. "
-            "Use more_batches=False for now."
+    # Resolve batch assignments before reordering samples.
+    source = batch_source
+
+    if isinstance(source, str):
+        source = source.strip()
+
+        if source.lower() in {"", "none"}:
+            source = None
+        elif source.startswith("{"):
+            try:
+                source = ast.literal_eval(source)
+            except (ValueError, SyntaxError) as exc:
+                raise ValueError(
+                    "Invalid batch_source dictionary. Example: "
+                    "{'column': 'File Name', 'regex': '_Batch_([^_]+)'}"
+                ) from exc
+
+    if source is None:
+        # Preserve the existing single-batch behavior.
+        _batch_by_name_reorder(
+            state,
+            distinguisher=None,
+            datetime_format=datetime_format,
         )
 
-    _batch_by_name_reorder(
-        state,
-        distinguisher=None,
-        datetime_format=datetime_format,
-    )
+    else:
+        pattern = None
+
+        if isinstance(source, str):
+            column = source
+
+        elif isinstance(source, dict):
+            if set(source) != {"column", "regex"}:
+                raise ValueError(
+                    "batch_source must contain exactly 'column' and 'regex'."
+                )
+
+            column = source["column"]
+            expression = source["regex"]
+
+            if not isinstance(expression, str) or not expression.strip():
+                raise ValueError("The batch regex must be a nonempty string.")
+
+            try:
+                pattern = re.compile(expression)
+            except re.error as exc:
+                raise ValueError(f"Invalid batch regex: {exc}") from exc
+
+            if pattern.groups != 1:
+                raise ValueError(
+                    "The batch regex must contain exactly one capture group "
+                    "for the batch label."
+                )
+
+        else:
+            raise ValueError(
+                "batch_source must be None, a column name, or a dictionary "
+                "containing 'column' and 'regex'."
+            )
+
+        if not isinstance(column, str) or not column.strip():
+            raise ValueError("The batch source column must be a nonempty string.")
+
+        batch_info = state.batch_info.copy()
+
+        if column not in batch_info.columns:
+            raise ValueError(
+                f"Batch source column {column!r} was not found. "
+                f"Available columns: {batch_info.columns.tolist()!r}"
+            )
+
+        values = batch_info[column].astype("string")
+
+        if pattern is None:
+            labels = values.str.strip()
+        else:
+            labels = values.str.extract(pattern, expand=False).str.strip()
+
+        invalid = labels.isna() | labels.eq("").fillna(False)
+
+        if invalid.any():
+            examples = batch_info.loc[
+                invalid, ["Study File ID", column]
+            ].head(5).to_dict("records")
+
+            raise ValueError(
+                f"Could not assign a nonempty batch label to "
+                f"{int(invalid.sum())} rows using column {column!r}. "
+                f"Check missing values"
+                f"{' and the regex' if pattern is not None else ''}. "
+                f"Example rows: {examples!r}"
+            )
+
+        batch_info["Batch"] = labels.astype(str)
+        state.batch_info = batch_info
+
+        # An empty distinguisher tells the existing helper to read
+        # labels directly from the specified column.
+        _batch_by_name_reorder(
+            state,
+            distinguisher="",
+            distinguisher_col="Batch",
+            datetime_format=datetime_format,
+        )
 
     # Extract metadata.
     _extracter_metadata(

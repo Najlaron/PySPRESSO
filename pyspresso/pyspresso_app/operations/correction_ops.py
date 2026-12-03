@@ -8,6 +8,7 @@ import warnings
 import numpy as np
 import pandas as pd
 
+import matplotlib as mpl
 from matplotlib.lines import Line2D
 
 from pyspresso_app.core.registry import register_operation
@@ -695,6 +696,50 @@ def _plot_s_exploration(batch_best_s, batch_p_ranges, figures_folder):
 
     return output_paths
 
+def _add_qc_batch_table(ax, rows, batch_to_color, status_header="Spline fit", success_statuses=("Fitted",)):
+    """Add per-compound QC counts and fitting status below a plot."""
+    table_height = 0.09 * (len(rows) + 1)
+
+    table = ax.table(
+        cellText=rows,
+        colLabels=[
+            "Batch",
+            "Total QCs",
+            "Zero QCs",
+            "Finite QCs used for fitting",
+            status_header,
+        ],
+        cellLoc="center",
+        colWidths=[0.16, 0.12, 0.12, 0.25, 0.35],
+        bbox=[0, -0.22 - table_height, 1, table_height],
+    )
+    table.auto_set_font_size(False)
+    table.set_fontsize(9)
+
+    for col in range(5):
+        table[(0, col)].set_facecolor("#eeeeee")
+        table[(0, col)].get_text().set_weight("bold")
+
+    for row_index, row in enumerate(rows, start=1):
+        batch_name = row[0]
+        color = mpl.colors.to_rgb(batch_to_color[batch_name])
+
+        # Match the batch label to the plotted sample colors.
+        cell = table[(row_index, 0)]
+        cell.set_facecolor(color)
+        luminance = (
+            0.2126 * color[0]
+            + 0.7152 * color[1]
+            + 0.0722 * color[2]
+        )
+        cell.get_text().set_color(
+            "white" if luminance < 0.5 else "black"
+        )
+
+        if row[-1] not in success_statuses:
+            for col in range(1, 5):
+                table[(row_index, col)].set_facecolor("#ffe0dc")
+            table[(row_index, 4)].get_text().set_weight("bold")
 
 # ---------------------------------------------------------------------
 # QC interpolation correction
@@ -929,6 +974,7 @@ def correct_qc_interpolation(
         is_correctable_batch = []
         num_correctable_batches = 0
         qc_anchor_values = []
+        qc_table_rows = []
 
         # Fit batch-specific QC splines.
         for batch_idx, batch_name in enumerate(unique_batches):
@@ -973,6 +1019,39 @@ def correct_qc_interpolation(
                     qc_anchor_values.append(y[np.isfinite(y)])
 
             splines.append(spline)
+            # Diagnostic counts for this compound and batch.
+            batch_qcs = is_qc_sample & is_batch
+
+            total_qcs = int(batch_qcs.sum())
+            zero_qcs = int(
+                (
+                    batch_qcs
+                    & original_zero_mask[feature].to_numpy(dtype=bool)
+                ).sum()
+            )
+            finite_fit_qcs = int(np.isfinite(y).sum())
+
+            # Follow the same conditions used by the fitting code above.
+            if len(y) < 5:
+                fit_status = "Skipped: fewer than 5 QCs"
+            elif not np.isfinite(y).all():
+                fit_status = "Skipped: non-finite QC values"
+            elif np.nanstd(y) == 0:
+                fit_status = "Skipped: constant QC values"
+            elif selected_p is None:
+                fit_status = "Skipped: no smoothing parameter"
+            elif spline is None:
+                fit_status = "Skipped: spline fitting failed"
+            else:
+                fit_status = "Fitted"
+
+            qc_table_rows.append([
+                batch_name,
+                total_qcs,
+                zero_qcs,
+                finite_fit_qcs,
+                fit_status,
+            ])
 
         # Global QC anchor from actually used QC values.
         if len(qc_anchor_values) > 0:
@@ -1021,6 +1100,7 @@ def correct_qc_interpolation(
                     plt.plot(
                         xb,
                         spline(xb),
+                        color=batch_to_color[batch_name],
                         linewidth=2,
                         label=f"spline {batch_name}",
                     )
@@ -1038,6 +1118,12 @@ def correct_qc_interpolation(
             plt.ylabel("log2 Peak Area before correction")
             plt.title(str(feature_names.iloc[feature_idx]))
             plt.legend(loc="best", frameon=False)
+
+            _add_qc_batch_table(
+                plt.gca(),
+                qc_table_rows,
+                batch_to_color,
+            )
 
             plt_name = os.path.join(
                 figures_folder,
@@ -1126,6 +1212,12 @@ def correct_qc_interpolation(
             plt.ylabel("log2 Peak Area after correction")
             plt.title(str(feature_names.iloc[feature_idx]))
             plt.legend(loc="best", frameon=False)
+
+            _add_qc_batch_table(
+                plt.gca(),
+                qc_table_rows,
+                batch_to_color,
+            )
 
             plt_name = os.path.join(
                 figures_folder,
@@ -1665,11 +1757,20 @@ def correct_qc_loess(
                 # Do not discard the whole feature.
                 reason = str(exc)
 
+            batch_qcs = batch_mask & is_qc
+
             diagnostics.append({
                 "cpdID": feature_name,
                 "batch": str(batch_name),
+                "total_qcs": int(batch_qcs.sum()),
+                "zero_qcs": int(
+                    (batch_qcs & zero_mask[:, feature_idx]).sum()
+                ),
                 "valid_qcs": len(y_qc),
                 "corrected": batch_name in predictions,
+                "constant_qcs": bool(
+                    len(y_qc) > 0 and np.ptp(y_qc) == 0
+                ),
                 "reason": reason,
                 "outside_qc_range": outside_qc_range,
             })
@@ -2023,6 +2124,40 @@ def correct_qc_loess(
                 )
 
                 fig.tight_layout()
+
+                qc_table_rows = []
+
+                for record in feature_diagnostics:
+                    if record["corrected"]:
+                        status = (
+                            "Constant QC reference"
+                            if record["constant_qcs"]
+                            else "Fitted"
+                        )
+                    else:
+                        status = "Not corrected"
+
+                    qc_table_rows.append([
+                        record["batch"],
+                        record["total_qcs"],
+                        record["zero_qcs"],
+                        record["valid_qcs"],
+                        status,
+                    ])
+
+                _add_qc_batch_table(
+                    ax_change,
+                    qc_table_rows,
+                    {
+                        str(batch_name): color
+                        for batch_name, color in batch_colors.items()
+                    },
+                    status_header="LOESS correction",
+                    success_statuses=(
+                        "Fitted",
+                        "Constant QC reference",
+                    ),
+                )
 
                 saved_paths = []
 
