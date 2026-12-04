@@ -493,7 +493,7 @@ def _initializer_folders(state: WorkflowState):
     # Add "outputs" only if it is not already present.
     path_parts = os.path.normpath(main_folder).split(os.sep)
 
-    if not path_parts or path_parts[0] != "outputs":
+    if not os.path.isabs(main_folder) and (not path_parts or path_parts[0] != "outputs"):
         main_folder = os.path.join(
             "outputs",
             main_folder,

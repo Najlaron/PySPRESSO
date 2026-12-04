@@ -7,6 +7,9 @@ function WorkflowCard({ workflow, isSelected, onClick, onDelete, isDeleting }) {
     const [menuOpen, setMenuOpen] = useState(false)
     const [isExpanded, setIsExpanded] = useState(false)
     const containerRef = useRef(null)
+    const folderUnavailable = ["missing", "unavailable"].includes(
+        workflow?.output_folder_status
+    )
 
     // po kliknutí jinam se menu zabalí
     useEffect(() => {
@@ -36,7 +39,7 @@ function WorkflowCard({ workflow, isSelected, onClick, onDelete, isDeleting }) {
     }, [workflow?.id])
 
     return (
-        <div ref={containerRef} className={`relative shadow-md p-ds-lg rounded-xl w-150 transition duration-300 hover:shadow-xl hover:-translate-y-2 cursor-pointer ${isSelected ? "bg-espresso" : "bg-light-foam"}`} onClick={onClick}>
+        <div ref={containerRef} className={`relative shadow-md p-ds-lg rounded-xl w-150 transition duration-300 hover:shadow-xl hover:-translate-y-2 ${folderUnavailable ? "cursor-default" : "cursor-pointer"} ${isSelected ? "bg-espresso" : "bg-light-foam"}`} onClick={folderUnavailable ? undefined : onClick}>
 
             <div className="flex items-center justify-between mb-ds-md ">
                 <h2 className={`font-semibold text-2xl ${isSelected ? "text-foam" : "text-noir"}`}>
@@ -73,11 +76,36 @@ function WorkflowCard({ workflow, isSelected, onClick, onDelete, isDeleting }) {
                                                     ${isDeleting ? "cursor-wait bg-crema/65" : "cursor-pointer"}`}
                         >
                             <RiDeleteBinLine size="1.25rem" color="341100" /> {/*musí se zarovnat */}
-                            <span className="text-base text-noir">Delete workflow</span>
+                            <span className="text-base text-noir">Delete project</span>
                         </button>
                     </div>
                 )}
             </div>
+            {folderUnavailable && (
+                <div className="mb-4 rounded-lg border border-crema/50 bg-foam p-3 text-sm text-grounds">
+                    <p className="font-semibold">
+                        {workflow.output_folder_status === "missing"
+                            ? "Output folder missing"
+                            : "Output folder unavailable"}
+                    </p>
+
+                    <p className="mt-1">
+                        The folder may have been moved, deleted or become
+                        inaccessible. Saved analysis data and uploaded input
+                        copies may still occupy disk space.
+                    </p>
+
+                    <p className="mt-2">
+                        If you no longer need this project, use Delete project
+                        in the ⋯ menu. Otherwise, restore access to its original
+                        location and refresh this page.
+                    </p>
+
+                    <p className="mt-2 break-all text-xs">
+                        {workflow.folder_name}
+                    </p>
+                </div>
+            )}
 
             <p className={`mb-ds-lg ${isSelected ? "text-foam" : "text-noir"}`}>
                 {workflow?.description}

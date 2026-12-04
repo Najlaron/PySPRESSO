@@ -6,6 +6,7 @@ import math
 import copy
 from datetime import datetime, timezone
 from io import BytesIO
+from stat import S_ISDIR
 
 from flask import request, jsonify, send_from_directory, send_file, abort
 from werkzeug.utils import secure_filename
@@ -18,7 +19,20 @@ from pyspresso_app.core.workflow_models import (
     WorkflowStep,
 )
 from pyspresso_app.core.registry import get_operation, list_operations
-from pyspresso_app.core.executor import run_step
+from pyspresso_app.project_controls import (
+    controls,
+    project_payload,
+    shutdown,
+)
+from pyspresso_app.project_storage import (
+    storage,
+    project_directory,
+    parent_directory,
+    reserve_project,
+)
+from pyspresso_app.core.json_utils import (
+    json_safe as _json_safe_for_database,
+)
 from pyspresso_app.bootstrap import initialize
 from pyspresso_app.core.html_reporter import (
     configure_report,
@@ -51,7 +65,8 @@ def ensure_database_tables() -> None:
 
 initialize()
 ensure_database_tables()
-
+app.register_blueprint(controls)
+app.register_blueprint(storage)
 
 def allowed_file(filename):
     return "." in filename and filename.rsplit(".", 1)[1].lower() in ALLOWED_EXTENSIONS
@@ -93,50 +108,6 @@ def _validate_folder_name(folder_name: str) -> str:
             "folderName must be a single folder name without path separators."
         )
     return folder_name
-
-
-def _json_safe_for_database(value):
-    """
-    Convert workflow data to values accepted by the database JSON column.
-
-    This is persistence logic only.
-    It has nothing to do with HTML reporting.
-    """
-
-    if value is None or isinstance(value, (str, bool, int)):
-        return value
-
-    if isinstance(value, float):
-        if not math.isfinite(value):
-            return None
-        return value
-
-    if isinstance(value, Path):
-        return str(value)
-
-    if isinstance(value, dict):
-        return {str(key): _json_safe_for_database(item) for key, item in value.items()}
-
-    if isinstance(value, (list, tuple, set)):
-        return [_json_safe_for_database(item) for item in value]
-
-    # numpy scalar types
-    if hasattr(value, "item"):
-        try:
-            return _json_safe_for_database(value.item())
-        except Exception:
-            pass
-
-    # datetime / pandas Timestamp / similar
-    if hasattr(value, "isoformat"):
-        try:
-            return value.isoformat()
-        except Exception:
-            pass
-
-    raise TypeError(
-        f"Value of type {type(value).__name__} " "cannot be stored in workflow JSON."
-    )
 
 
 # aktualizuje záznam v databázi z instance třídy workflow
@@ -264,160 +235,149 @@ def get_operation_func(operation_id: str):
 def create_new_workflow():
     workflow_name = request.form.get("workflowName", "").strip()
     folder_name = request.form.get("folderName", "").strip()
-    report_file_name = get_workflow_report_file_name(workflow_name)
-
-    # kontrola, jestli byly vyplněné povinné pole
-    if not workflow_name:
-        return jsonify({"message": "workflowName is required."}), 400
-
-    if not folder_name:
-        return jsonify({"message": "folderName is required."}), 400
-
-    try:
-        folder_name = _validate_folder_name(folder_name)
-    except ValueError as ex:
-        return jsonify({"message": str(ex)}), 400
-
-    # if WorkflowORM.query.filter_by(folder_name=folder_name).first() is not None:
-    #     return jsonify(
-    #         {"message": f"A workflow using folder '{folder_name}' already exists."}
-    #     ), 409
-
     data_format = request.form.get("dataFormat", "").strip().lower()
-    if not data_format:
-        return jsonify({"message": "dataFormat is required."}), 400
 
-    if data_format not in INITIALIZER_BY_DATA_FORMAT:
-        return jsonify({"message": f"Unsupported dataFormat '{data_format}'."}), 400
+    if not workflow_name or not folder_name:
+        return jsonify(
+            message="Project name and folder name are required."
+        ), 400
 
-    # Tuples: multipart field, WorkflowState.files key, display label.
     uploads_by_format = {
         "cd": [
-            ("data", "data", "Data"),
-            ("batchInfo", "batch_info", "Batch info"),
+            ("data", "data"),
+            ("batchInfo", "batch_info"),
         ],
         "sciexos": [
-            ("data", "data", "Data"),
+            ("data", "data"),
         ],
         "pyspresso": [
-            ("data", "data", "Data"),
-            ("metadata", "metadata", "Sample metadata"),
-            ("variableMetadata", "variable_metadata", "Variable metadata"),
-            ("batchInfo", "batch_info", "Batch info"),
+            ("data", "data"),
+            ("metadata", "metadata"),
+            ("variableMetadata", "variable_metadata"),
+            ("batchInfo", "batch_info"),
         ],
     }
 
-    required_uploads = uploads_by_format[data_format]
+    if data_format not in uploads_by_format:
+        return jsonify(message="Unsupported data format."), 400
 
-    # Validate every file before saving any.
-    for form_key, state_key, label in required_uploads:
-        file = request.files.get(form_key)
+    # Validate uploads before creating any directories.
+    for field, _ in uploads_by_format[data_format]:
+        file = request.files.get(field)
 
-        if not file or not file.filename:
-            return jsonify({
-                "message": f"{label} file is required."
-            }), 400
-
-        if not allowed_file(file.filename):
-            return jsonify({
-                "message": f"Unsupported {label.lower()} file type."
-            }), 400
-
-    files_dict = {}
-
-    for form_key, state_key, label in required_uploads:
-        uploaded_file = request.files[form_key]
-        uploaded_file.stream.seek(0)
-
-        filepath = save_uploaded_file(
-            uploaded_file,
-            folder_name,
-        )
-
-        if not filepath:
-            return jsonify({
-                "message": f"Could not save {label.lower()} file."
-            }), 400
-
-        files_dict[state_key] = filepath
+        if (
+            not file
+            or not file.filename
+            or not allowed_file(file.filename)
+        ):
+            return jsonify(
+                message=f"A supported file is required for {field}."
+            ), 400
 
     workflow_id = str(uuid.uuid4())
-    workflow = Workflow(workflow_id=workflow_id, name=workflow_name)
-    workflow.state.main_folder = folder_name
-    workflow.state.report_file_name = report_file_name
+    workflow = Workflow(
+        workflow_id=workflow_id,
+        name=workflow_name,
+    )
 
-    # Imported methods also start with the initializer for the chosen format.
-    import_file = request.files.get("importFile")
+    output = None
+    committed = False
+
     try:
+        import_file = request.files.get("importFile")
+
         if import_file and import_file.filename:
             import_methods_from_file(workflow, import_file)
+
         add_init_step(workflow, data_format)
-    except ValueError as ex:
-        return jsonify({"message": str(ex)}), 400
-    except KeyError as ex:
-        return jsonify({"message": str(ex)}), 400
 
-    # uloží cesty k souborům
-    print("Received upload fields:", list(request.files.keys()))
-    print("Saved file mapping:", files_dict)
-    workflow.state.files = files_dict
+        output = reserve_project(
+            request.form.get("parentFolder"),
+            folder_name,
+            workflow_id,
+        )
 
-    # Create the report immediately and persist its paths with workflow state.
-    workflow.state.report_html_url = f"/workflow/{workflow_id}/report"
+        # Different parent folders may contain projects with the same name.
+        # Upload directories therefore use the unique workflow ID.
+        workflow.state.files = {
+            key: save_uploaded_file(request.files[field], workflow_id)
+            for field, key in uploads_by_format[data_format]
+        }
 
-    try:
+        workflow.state.main_folder = str(output)
+        workflow.state.report_file_name = (
+            get_workflow_report_file_name(workflow_name)
+        )
+        workflow.state.report_html_url = (
+            f"/workflow/{workflow_id}/report"
+        )
+
         configure_report(
             workflow.state,
             workflow_name=workflow_name,
         )
-    except Exception as exc:
-        return jsonify({
-            "message": f"Could not create workflow report: {exc}"
-        }), 500
 
-    definition = _json_safe_for_database(workflow.definition.to_dict())
+        row = WorkflowORM(
+            id=workflow_id,
+            workflow_name=workflow_name,
+            pyspresso_version=workflow.pyspresso_version,
+            definition=_json_safe_for_database(
+                workflow.definition.to_dict()
+            ),
+            state=_json_safe_for_database(
+                workflow.state.to_dict()
+            ),
+            folder_name=str(output),
+            report_file_name=workflow.state.report_file_name,
+        )
 
-    state = _json_safe_for_database(workflow.state.to_dict())
-
-    workflow_row = WorkflowORM(
-        id=workflow_id,
-        workflow_name=workflow_name,
-        pyspresso_version=workflow.pyspresso_version,
-        definition=definition,
-        state=state,
-        folder_name=folder_name,
-        report_file_name=report_file_name,
-    )
-
-    try:
-        db.session.add(workflow_row)
+        db.session.add(row)
         db.session.commit()
-    except Exception as ex:
-        return jsonify({"message": str(ex)}), 400
+        committed = True
 
-    return (
-        jsonify(
-            {
-                "message": "Workflow was created",
-                "workflowId": workflow_id,
-            }
-        ),
-        201,
-    )
+        return jsonify(
+            message="Workflow was created",
+            workflowId=workflow_id,
+        ), 201
+
+    except FileExistsError:
+        db.session.rollback()
+
+        return jsonify(
+            message=(
+                "That folder already exists. Choose a new folder name, "
+                "or open the existing project and use Restart."
+            )
+        ), 409
+
+    except Exception as exc:
+        db.session.rollback()
+
+        return jsonify(
+            message=f"Could not create project: {exc}"
+        ), 400
+
+    finally:
+        if not committed:
+            # Remove only directories allocated for this failed creation.
+            if output is not None:
+                shutil.rmtree(output, ignore_errors=True)
+
+            shutil.rmtree(
+                UPLOAD_FOLDER / workflow_id,
+                ignore_errors=True,
+            )
 
 
 # vrátí workflow z databáze podle ID
 @app.route("/workflow/id/<workflow_id>", methods=["GET"])
 def get_workflow(workflow_id: str):
-    workflow_row = db.session.get(WorkflowORM, workflow_id)
+    payload = project_payload(workflow_id)
 
-    if not workflow_row:
-        return (
-            jsonify({"message": f"Workflow with ID:'{workflow_id}' does not exist."}),
-            404,
-        )
+    if payload is None:
+        return jsonify(message="Project not found."), 404
 
-    return jsonify(workflow_row.to_dict()), 200
+    return jsonify(payload), 200
 
 
 # aktualizuje popis u workflow
@@ -519,44 +479,6 @@ def add_workflow_step(workflow_id: str):
             }
         ),
         201,
-    )
-
-
-# smaže workflow
-@app.route("/workflow/<workflow_id>/delete", methods=["DELETE"])
-def delete_workflow(workflow_id: str):
-    workflow_row = db.session.get(WorkflowORM, workflow_id)
-
-    if not workflow_row:
-        return (
-            jsonify({"message": f"Workflow with ID:'{workflow_id}' does not exist."}),
-            404,
-        )
-
-    workflow_folder_name = workflow_row.folder_name
-
-    try:
-        workflow_folder = (OUTPUT_FOLDER / f"{workflow_folder_name}").resolve()
-        workflow_folder.relative_to(OUTPUT_FOLDER.resolve())
-        upload_folder = (UPLOAD_FOLDER / f"{workflow_folder_name}").resolve()
-        upload_folder.relative_to(UPLOAD_FOLDER.resolve())
-
-        # s workflow se pokusí smazat i příslušnou složku
-        if workflow_folder.exists():
-            shutil.rmtree(workflow_folder)
-
-        if upload_folder.exists():
-            shutil.rmtree(upload_folder)
-
-        db.session.delete(workflow_row)
-        db.session.commit()
-    except Exception as ex:
-        db.session.rollback()
-        return jsonify({"message": str(ex)}), 400
-
-    return (
-        jsonify({"message": "Workflow was deleted."}),
-        200,
     )
 
 
@@ -665,75 +587,128 @@ def update_step_parameters(workflow_id: str, step_id: str):
 @app.route("/workflow/<workflow_id>/reorder", methods=["PUT"])
 def reorder_workflow_steps(workflow_id: str):
     definition = load_workflow_definition(workflow_id)
+
     if not definition:
-        return (
-            jsonify({"message": f"Workflow with ID:'{workflow_id}' does not exist."}),
-            404,
-        )
+        return jsonify(
+            message=f"Workflow with ID '{workflow_id}' does not exist."
+        ), 404
 
     payload = request.get_json(silent=True) or {}
     step_ids = payload.get("stepIds", [])
 
-    if not isinstance(step_ids, list) or not step_ids:
-        return jsonify({"message": "stepIds must be a non-empty array"}), 400
+    if (
+        not isinstance(step_ids, list)
+        or not step_ids
+        or not all(isinstance(item, str) for item in step_ids)
+    ):
+        return jsonify(
+            message="stepIds must be a non-empty array of strings."
+        ), 400
 
-    step_map = {step.step_id: step for step in definition.steps}
-    missing_ids = [step_id for step_id in step_ids if step_id not in step_map]
+    step_map = {
+        step.step_id: step
+        for step in definition.steps
+    }
+
+    missing_ids = [
+        step_id
+        for step_id in step_ids
+        if step_id not in step_map
+    ]
+
     if missing_ids:
-        return jsonify({"message": f"Unknown step ids: {missing_ids}"}), 400
+        return jsonify(
+            message=f"Unknown step ids: {missing_ids}"
+        ), 400
 
-    reordered_steps = [step_map[step_id] for step_id in step_ids]
-    definition.steps = reordered_steps
-    definition_payload = save_workflow_definition(workflow_id, definition)
+    if (
+        len(step_ids) != len(step_map)
+        or len(set(step_ids)) != len(step_ids)
+    ):
+        return jsonify(
+            message=(
+                "Reordering must include every operation exactly once."
+            )
+        ), 400
 
-    return (
-        jsonify(
-            {"message": "Workflow steps reordered", "definition": definition_payload}
-        ),
-        200,
+    definition.steps = [
+        step_map[step_id]
+        for step_id in step_ids
+    ]
+
+    definition_payload = save_workflow_definition(
+        workflow_id,
+        definition,
     )
+
+    return jsonify(
+        message="Workflow steps reordered",
+        definition=definition_payload,
+    ), 200
 
 
 # returns all workflows from the database
 @app.route("/workflows", methods=["GET"])
 def get_workflows():
-    if request.args.get("summary", "").strip().lower() in {"1", "true", "yes"}:
-        rows = db.session.query(
-            WorkflowORM.id,
-            WorkflowORM.workflow_name,
-            WorkflowORM.pyspresso_version,
-            WorkflowORM.folder_name,
-            WorkflowORM.report_file_name,
-            WorkflowORM.description,
-            WorkflowORM.created_at,
-            WorkflowORM.updated_at,
-        ).all()
-        return (
-            jsonify(
-                [
-                    {
-                        "id": row.id,
-                        "workflow_name": row.workflow_name,
-                        "pyspresso_version": row.pyspresso_version,
-                        "folder_name": row.folder_name,
-                        "report_file_name": row.report_file_name,
-                        "description": row.description,
-                        "created_at": (
-                            row.created_at.isoformat() if row.created_at else None
-                        ),
-                        "updated_at": (
-                            row.updated_at.isoformat() if row.updated_at else None
-                        ),
-                    }
-                    for row in rows
-                ]
+    try:
+        parent = parent_directory(request.args.get("parent"))
+    except (OSError, ValueError) as exc:
+        return jsonify(message=str(exc)), 400
+
+    # Do not retrieve state or definition here.
+    rows = db.session.query(
+        WorkflowORM.id,
+        WorkflowORM.workflow_name,
+        WorkflowORM.pyspresso_version,
+        WorkflowORM.folder_name,
+        WorkflowORM.report_file_name,
+        WorkflowORM.description,
+        WorkflowORM.created_at,
+        WorkflowORM.updated_at,
+    ).all()
+
+    result = []
+
+    for row in rows:
+        if not row.folder_name:
+            continue
+
+        directory = project_directory(row.folder_name)
+
+        # Only projects directly inside the selected parent folder.
+        if directory.parent != parent:
+            continue
+
+        try:
+            folder_status = (
+                "available"
+                if S_ISDIR(directory.stat().st_mode)
+                else "unavailable"
+            )
+        except FileNotFoundError:
+            folder_status = "missing"
+        except OSError:
+            folder_status = "unavailable"
+
+        result.append({
+            "output_folder_status": folder_status,
+            "id": row.id,
+            "workflow_name": row.workflow_name,
+            "pyspresso_version": row.pyspresso_version,
+            "folder_name": str(directory),
+            "report_file_name": row.report_file_name,
+            "description": row.description,
+            "created_at": (
+                row.created_at.isoformat()
+                if row.created_at else None
             ),
-            200,
-        )
+            "updated_at": (
+                row.updated_at.isoformat()
+                if row.updated_at else None
+            ),
+        })
 
-    saved_workflows = WorkflowORM.query.all()
-    return jsonify([w.to_dict() for w in saved_workflows]), 200
-
+    return jsonify(result)
 
 # vrátí všechny operace
 @app.route("/operations", methods=["GET"])
@@ -768,50 +743,17 @@ def get_available_operations():
     return jsonify(operations_data), 200
 
 
-# vykoná konkrétní krok (metodu)
-@app.route("/workflow/<workflow_id>/step/<step_id>/run", methods=["POST"])
-def execute_step(workflow_id: str, step_id: str):
-    workflow = load_workflow(workflow_id)
-    if not workflow:
-        return (
-            jsonify({"message": f"Workflow with ID:'{workflow_id}' does not exist."}),
-            404,
-        )
-
-    step = None
-    for s in workflow.definition.steps:
-        if s.step_id == step_id:
-            step = s
-            break
-
-    if not step:
-        return jsonify({"message": f"Step '{step_id}' not found"}), 404
-
-    try:
-        step = run_step(workflow, step)
-        save_workflow(workflow_id, workflow)
-
-        return (
-            jsonify(
-                {
-                    "message": "Step executed",
-                    "stepMessage": step.messages,
-                    "stepOperationId": step.operation_id,
-                    "stepStatus": step.status,
-                    "reportUrl": f"/workflow/{workflow_id}/report",
-                }
-            ),
-            200,
-        )
-    except Exception as ex:
-        return jsonify({"message": str(ex), "step": step.to_dict()}), 400
-
-
 def _resolve_report_html_path(workflow: Workflow) -> Path:
     report_path = Path(get_report_path(workflow.state)).resolve()
 
-    # Ensure the report is inside the application's output directory.
-    report_path.relative_to(OUTPUT_FOLDER.resolve())
+    row = (
+        db.session.query(WorkflowORM.folder_name)
+        .filter_by(id=workflow.workflow_id)
+        .one()
+    )
+
+    # The report must belong to this particular project.
+    report_path.relative_to(project_directory(row.folder_name))
 
     return report_path
 
@@ -1018,4 +960,11 @@ if __name__ == "__main__":
     with app.app_context():
         db.create_all()
 
-    app.run(debug=True)
+    try:
+        app.run(
+            debug=True,
+            use_reloader=False,
+            threaded=True,
+        )
+    finally:
+        shutdown()
