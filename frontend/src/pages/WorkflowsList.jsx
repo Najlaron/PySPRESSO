@@ -2,12 +2,20 @@ import { useState, useEffect } from "react"
 import { useNavigate } from "react-router-dom"
 import WorkflowCard from "../components/molecules/WorkflowList/WorkflowCard"
 import ErrorAlert from "../components/molecules/WorkflowLayout/ErrorAlert"
+import useConfirmation from "../hooks/useConfirmation"
 import { formatNetworkError } from "../utils/helpers"
 import { API_BASE_URL } from "../config"
+import ProjectFolderPicker, {useProjectFolder,} from "../components/molecules/ProjectFolder/ProjectFolderPicker"
 
 // zobrazení existujících workflow
 function WorkflowsList() {
     const navigate = useNavigate()
+    const {
+        folder: parentFolder,
+        chooseFolder,
+        folderError,
+    } = useProjectFolder()
+    const { confirm, confirmationDialog } = useConfirmation()
     const [workflows, setWorkflows] = useState(null)
     const [selectedWorkflow, setSelectedWorkflow] = useState(null)
     const [isLoading, setIsLoading] = useState(false)
@@ -20,29 +28,47 @@ function WorkflowsList() {
 
     // načítá nová workflow
     useEffect(() => {
-        async function loadWorkflows() {
-            setIsLoading(true)
+        if (!parentFolder) return
 
+        const controller = new AbortController()
+
+        setIsLoading(true)
+        setLoadingError(null)
+        setSelectedWorkflow(null)
+        setWorkflows(null)
+
+        async function loadWorkflows() {
             try {
-                const response = await fetch(API_BASE_URL + "/workflows")
+                const response = await fetch(
+                    API_BASE_URL +
+                        `/workflows?summary=1&parent=${encodeURIComponent(parentFolder)}`,
+                    { signal: controller.signal }
+                )
+
                 const data = await response.json()
 
                 if (!response.ok) {
-                    setLoadingError(data?.message ?? "Failed to load workflows.")
-                    return
+                    throw new Error(
+                        data.message || "Could not load projects."
+                    )
                 }
 
                 setWorkflows(data)
-            } catch (err) {
-                setLoadingError(formatNetworkError(err))
+            } catch (error) {
+                if (error.name !== "AbortError") {
+                    setLoadingError(formatNetworkError(error))
+                }
             } finally {
-                setIsLoading(false)
+                if (!controller.signal.aborted) {
+                    setIsLoading(false)
+                }
             }
         }
 
         loadWorkflows()
-    }, [])
 
+        return () => controller.abort()
+    }, [parentFolder])
     // kurzor točícího se kolečka v případě vykonávání nějaké akce (mazání workflow)
     useEffect(() => {
         if (isDeleting) {
@@ -72,24 +98,54 @@ function WorkflowsList() {
 
     // odstraní workflow
     async function handleDeleteWorkflow(workflowId) {
+        if (isDeleting) return
+
+        const project = workflows?.find(
+            item => item.id === workflowId
+        )
+
+        const accepted = await confirm({
+            title: "Delete project?",
+            projectName: project?.workflow_name || "Selected project",
+            description:
+                "This project, its saved analysis state, uploaded input copies and generated results will be permanently deleted, freeing the disk space they occupy.\n\nYour original source files will be kept.",
+            confirmLabel: "Delete project",
+            tone: "danger",
+        })
+
+        if (!accepted) return
+
         setIsDeleting(true)
 
         try {
-            const response = await fetch(API_BASE_URL + `/workflow/${workflowId}/delete`, {
-                method: "DELETE"
-            })
+            const response = await fetch(
+                API_BASE_URL + `/workflow/${workflowId}/delete`,
+                {
+                    method: "DELETE",
+                    headers: {
+                        "Content-Type": "application/json",
+                    },
+                    body: JSON.stringify({ confirm: true }),
+                }
+            )
 
             const data = await response.json()
 
             if (!response.ok) {
-                setDeleteError(data?.message ?? "Failed to delete workflow.")
+                setDeleteError(
+                    data?.message ?? "Failed to delete workflow."
+                )
                 return
             }
 
-            // obnovení workflows
-            const responseWorkflows = await fetch(API_BASE_URL + "/workflows")
-            const dataWorkflows = await responseWorkflows.json()
-            setWorkflows(dataWorkflows)
+            setWorkflows(current =>
+                current.filter(item => item.id !== workflowId)
+            )
+
+            setSelectedWorkflow(current =>
+                current === workflowId ? null : current
+            )
+
             setDeleteSuccess("Workflow was successfully deleted")
         } catch (err) {
             setDeleteError(formatNetworkError(err))
@@ -97,10 +153,39 @@ function WorkflowsList() {
             setIsDeleting(false)
         }
     }
+    const selectedProject = workflows?.find(
+        item => item.id === selectedWorkflow
+    )
 
-    return (
+    const canOpenSelectedProject = Boolean(
+        selectedProject &&
+        selectedProject.output_folder_status === "available"
+    )
+        return (
         <div className="p-8 bg-foam min-h-screen">
-            <h1 className="text-4xl font-bold mb-ds-lg text-center text-noir">Choose Workflow</h1>
+            {confirmationDialog}
+
+            <h1 className="text-4xl font-bold mb-ds-lg text-center text-noir">
+                Choose from existing workflows
+            </h1>
+
+            <div className="mx-auto mb-6 max-w-2xl">
+                <p className="mb-2 font-medium text-noir">
+                    Search location
+                </p>
+
+                <ProjectFolderPicker
+                    value={parentFolder}
+                    onChange={chooseFolder}
+                    disabled={isDeleting}
+                />
+
+                {(folderError || loadingError) && (
+                    <p role="alert" className="mt-2 text-red-700">
+                        {folderError || loadingError}
+                    </p>
+                )}
+            </div>
 
             {deleteSucces && (
                 <div className="fixed top-ds-lg left-1/2 transform -translate-x-1/2 z-40">
@@ -146,10 +231,16 @@ function WorkflowsList() {
                         ))}
                     </div>
                     <button
-                        type="submit"
-                        disabled={!selectedWorkflow || isDeleting}
-                        className={`bg-grounds text-foam rounded-4xl py-ds-md w-50 text-2xl font-semibold ${!selectedWorkflow ? "opacity-85 cursor-not-allowed" : "cursor-pointer transition duration-300 hover:bg-noir/90"}`}
+                        type="button"
+                        disabled={!canOpenSelectedProject || isDeleting}
+                        className={`bg-grounds text-foam rounded-4xl py-ds-md w-50 text-2xl font-semibold ${
+                            !canOpenSelectedProject || isDeleting
+                                ? "opacity-85 cursor-not-allowed"
+                                : "cursor-pointer transition duration-300 hover:bg-noir/90"
+                        }`}
                         onClick={() => {
+                            if (!canOpenSelectedProject || isDeleting) return
+
                             navigate(`/workflow/${selectedWorkflow}`)
                         }}
                     >

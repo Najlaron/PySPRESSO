@@ -10,6 +10,7 @@ import WorkflowDescriptionModal from "../../molecules/WorkflowLayout/WorkflowDes
 import StepExecutionResult from "../WorkflowLayout/StepExecutionResult"
 import { formatNetworkError } from "../../../utils/helpers"
 import { PiExportBold } from "react-icons/pi"
+import { RiDeleteBinLine } from "react-icons/ri"
 import { MdEdit } from "react-icons/md"
 
 const IMAGE_EXTENSIONS = [".png", ".jpg", ".jpeg", ".webp", ".svg"]
@@ -107,7 +108,9 @@ function WorkflowContent({ workflow,
     error,
     workflowError,
     stepExecutionMessage,
-    reorderPromise
+    reorderPromise,
+    onDeleteProject,
+    deleteProjectDisabled,
 }) {
     //const [activeTab, setActiveTab] = useState(null)
     const [activeView, setActiveView] = useState(null)
@@ -341,6 +344,25 @@ function WorkflowContent({ workflow,
                             <span>Edit Description</span>
                         </button>
                     )}
+                    {workflow && (
+                        <button
+                            type="button"
+                            onClick={onDeleteProject}
+                            disabled={
+                                deleteProjectDisabled ||
+                                isDescriptionSaving ||
+                                isDescriptionModalOpen
+                            }
+                            title="Delete project"
+                            aria-label="Delete project"
+                            className="rounded-md px-ds-md py-ds-md text-espresso
+                                hover:bg-red-50 hover:text-red-700
+                                disabled:opacity-40 disabled:cursor-not-allowed
+                                cursor-pointer"
+                        >
+                            <RiDeleteBinLine size="1.5rem" />
+                        </button>
+                    )}
                 </div>
             </div>
 
@@ -383,6 +405,7 @@ function WorkflowContent({ workflow,
                         <WorkflowVisualization
                             visualization={selectedVisualization}
                             apiBaseUrl={apiBaseUrl}
+                            workflowId={workflowId}
                         />
                     )}
 

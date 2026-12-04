@@ -7,6 +7,7 @@ import Tooltip from "../../molecules/WorkflowLayout/Tooltip"
 import { API_BASE_URL } from "../../../config"
 import { PiUploadSimpleBold } from "react-icons/pi"
 import { MdDone } from "react-icons/md"
+import ProjectFolderPicker, {useProjectFolder,} from "../../molecules/ProjectFolder/ProjectFolderPicker"
 
 const DATA_FORMAT_STORAGE_KEY = "pyspresso:lastDataFormat"
 const SUPPORTED_DATA_FORMATS = ["cd", "sciexos", "pyspresso"]
@@ -29,6 +30,14 @@ const TABLE_UPLOADS = {
 
 function WorkflowCreationForm({ filesState, filesDispatch, loadError, setLoadError }) {
     const navigate = useNavigate()
+    const {
+        folder: parentFolder,
+        chooseFolder,
+        folderError,
+    } = useProjectFolder()
+
+    const [folderEdited, setFolderEdited] = useState(false)
+    const [choosingLocation, setChoosingLocation] = useState(false)
 
     // údaje pro vytvoření workflow
     const [workflowName, setWorkflowName] = useState("")
@@ -80,7 +89,11 @@ function WorkflowCreationForm({ filesState, filesDispatch, loadError, setLoadErr
     async function onSubmit(e) {
         e.preventDefault()
 
-        if (isSubmitting) return
+        if (isSubmitting || choosingLocation) return
+        if (!parentFolder) {
+            setLoadError("Please select a project location.")
+            return
+        }
         if (hasFileErrors) {
             setLoadError(fileErrors[0])
             return
@@ -110,6 +123,7 @@ function WorkflowCreationForm({ filesState, filesDispatch, loadError, setLoadErr
 
         formData.append("workflowName", workflowName)
         formData.append("folderName", folderName)
+        formData.append("parentFolder", parentFolder)
         formData.append("reportFileName", reportFileName)
         formData.append("dataFormat", dataFormat)
 
@@ -214,51 +228,47 @@ function WorkflowCreationForm({ filesState, filesDispatch, loadError, setLoadErr
                         type="text"
                         id="workflowName"
                         value={workflowName}
-                        onChange={(e) => setWorkflowName(e.target.value)}
+                        onChange={event => {
+                            const name = event.target.value
+                            setWorkflowName(name)
+
+                            if (!folderEdited) {
+                                setFolderName(
+                                    name
+                                        .replace(/[<>:"/\\|?*\x00-\x1F]/g, "_")
+                                        .trim()
+                                        .replace(/[. ]+$/, "")
+                                )
+                            }
+                        }}
                         className="border border-roast/50 rounded-[10px] px-3 py-2 h-14 w-78 focus:border-noir focus:outline-none focus:border-2"
                         required
                     />
                 </div>
-                <div className="flex flex-col gap-ds-sm">
-                    <label htmlFor="folderName" className="font-medium text-noir text-2xl flex flex-col justify-center">
-                        <div className="flex items-center gap-ds-sm">
-                            <Tooltip
-                                text={"Folder where visualizations and outputs will be saved"}
-                            >
-                                <FaRegQuestionCircle size="1.5rem" color="341100" className="shrink-0" />
-                            </Tooltip>
-                            Folder name *
-                        </div>
-                    </label>
-                    <input
-                        type="text"
-                        id="folderName"
-                        value={folderName}
-                        onChange={(e) => setFolderName(e.target.value)}
-                        className="border border-roast/50 rounded-[10px] px-3 py-2 h-14 w-78 focus:border-noir focus:outline-none focus:border-2"
-                        required
+                <div className="w-full max-w-xl">
+                    <p className="mb-2 text-center text-2xl font-medium text-noir">
+                        Project folder *
+                    </p>
+
+                    <ProjectFolderPicker
+                        mode="create"
+                        value={parentFolder}
+                        name={folderName}
+                        disabled={isSubmitting || !workflowName.trim()}
+                        onBusyChange={setChoosingLocation}
+                        onChange={(parent, name) => {
+                            chooseFolder(parent)
+                            setFolderName(name)
+                            setFolderEdited(true)
+                        }}
                     />
+
+                    {folderError && (
+                        <p className="text-red-700">
+                            {folderError}
+                        </p>
+                    )}
                 </div>
-                {/* <div className="flex flex-col">
-                    <label htmlFor="reportFileName" className="mb-[8px] font-medium text-noir text-2xl">
-                        <div className="flex items-center gap-ds-sm">
-                            <Tooltip
-                                text={"Filename for the generated report"}
-                            >
-                                <FaRegQuestionCircle size="1.5rem" color="341100" className="shrink-0" />
-                            </Tooltip>
-                            Report file name *
-                        </div>
-                    </label>
-                    <input
-                        type="text"
-                        id="reportFileName"
-                        value={reportFileName}
-                        onChange={(e) => setReportFileName(e.target.value)}
-                        className="border border-roast/50 rounded-[10px] px-3 py-2 h-14 w-78 focus:border-noir focus:outline-none focus:border-2"
-                        required
-                    />
-                </div> */}
             </div >
 
             {/* druhá část formuláře - formát vstupních dat */}
@@ -409,7 +419,7 @@ function WorkflowCreationForm({ filesState, filesDispatch, loadError, setLoadErr
                         onDragOver={(e) => e.preventDefault()}
                         onDragEnter={() => setImportDragActive(true)}
                         onDragLeave={() => setImportDragActive(false)}
-                        className={`w-78 border rounded-[10px] px-ds-md py-ds-xl flex flex-col justify-center items-center gap-ds-sm 
+                        className={`w-78 border rounded-[10px] px-ds-md py-ds-xl flex flex-col justify-center items-center gap-ds-sm
                                     cursor-pointer hover:bg-crema/50 transition ${importDragActive
                                 ? 'ring-2 ring-espresso border-transparent'
                                 : 'border-dashed border-roast/75'}`}
@@ -443,12 +453,14 @@ function WorkflowCreationForm({ filesState, filesDispatch, loadError, setLoadErr
 
             <button
                 type="submit"
-                disabled={isSubmitting || hasFileErrors}
-                className={`bg-grounds text-foam rounded-4xl py-4 w-50 text-2xl font-semibold  transition duration-300 hover:bg-noir/90
-                            mb-ds-lg ${isSubmitting || hasFileErrors
-                        ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'}`}
+                disabled={isSubmitting || hasFileErrors || choosingLocation}
+                className={`bg-grounds text-foam rounded-4xl py-4 w-50 text-2xl font-semibold transition duration-300 hover:bg-noir/90 mb-ds-lg ${
+                    isSubmitting || hasFileErrors || choosingLocation
+                        ? "opacity-60 cursor-not-allowed"
+                        : "cursor-pointer"
+                }`}
             >
-                {isSubmitting ? 'Submitting...' : 'Submit'}
+                {isSubmitting ? "Submitting..." : "Submit"}
             </button>
         </form >
     )
