@@ -41,8 +41,14 @@ used in this tutorial, so you do not need to add each operation manually.
 
 On the home page, click **Get Started**, then **Create new workflow**.
 
-Enter a project name and folder name, such as `DEMO_Coffee_data`, and
-select **Compound Discoverer** as the data format.
+Enter a project name, such as `DEMO_Coffee_data`. PySPRESSO proposes
+a matching name for the **Project folder**.
+
+To change its location or folder name, click **Browse…** under
+**Project folder**. In the system dialog, choose where to store the
+project and adjust the proposed name if needed. Although the dialog
+resembles saving a file, the selected path will become the project
+folder when you submit the form
 
 Upload the three downloaded files into the corresponding fields:
 
