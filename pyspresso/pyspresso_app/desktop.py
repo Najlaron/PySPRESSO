@@ -39,8 +39,12 @@ def main():
     print("=" * 60)
 
     from waitress import serve
+    from pyspresso_app.project_controls import shutdown
 
-    serve(app, host=HOST, port=PORT)
+    try:
+        serve(app, host=HOST, port=PORT)
+    finally:
+        shutdown()
 
 
 if __name__ == "__main__":

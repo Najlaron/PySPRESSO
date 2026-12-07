@@ -28,7 +28,7 @@ function WorkflowSetup() {
                 <div className="flex gap-ds-xl">
                     <Link to="/saved-workflows" className="flex">
                         <CreateWfButton
-                            title={"Choose from existing workflow"}
+                            title={"Choose from existing workflows"}
                             description={"Resume a previously saved workflow."}
                             color={"crema"}
                         />

@@ -9,23 +9,17 @@ function normalizePath(path) {
 
 
 // vytvoří url pro volání endpointu na serveru
-function toImageUrl(path, apiBaseUrl) {
-    const normalizedPath = normalizePath(path)
+function toImageUrl(path, apiBaseUrl, workflowId) {
+    if (!path) return null
 
-    if (!normalizedPath) return null
-
-    // zkontroluje, jestli normalizedPath začíná http:// nebo https://
-    if (/^https?:\/\//i.test(normalizedPath)) {
-        return normalizedPath
+    if (/^https?:\/\//i.test(path)) {
+        return path
     }
 
-    // pokud nezačíná, přidá na začátek normalizedPath / 
-    const pathWithLeadingSlash = normalizedPath.startsWith("/")
-        ? normalizedPath
-        : `/${normalizedPath}`
-
-    // a před cestu k obrázku přidá url pro endpoint
-    return `${apiBaseUrl}${pathWithLeadingSlash}`
+    return (
+        `${apiBaseUrl}/workflow/${workflowId}/artifact` +
+        `?path=${encodeURIComponent(path)}`
+    )
 }
 
 function getFileName(path) {
@@ -37,7 +31,7 @@ function getFileName(path) {
 }
 
 // zobrazení vizualizace
-function WorkflowVisualization({ visualization, apiBaseUrl }) {
+function WorkflowVisualization({visualization, apiBaseUrl, workflowId,}) {
     const [imageError, setImageError] = useState(false)
     const [activeImageIndex, setActiveImageIndex] = useState(0)
 
@@ -74,7 +68,7 @@ function WorkflowVisualization({ visualization, apiBaseUrl }) {
     }
 
     // vrátí url k obrázku, aby mohl obrázek získat ze serveru
-    const imageUrl = toImageUrl(activeImagePath, apiBaseUrl)
+    const imageUrl = toImageUrl(activeImagePath, apiBaseUrl, workflowId)
 
     return (
         <div className="w-full flex flex-col gap-ds-md min-h-200 shadow-lg bg-light-foam rounded-xl px-ds-lg py-ds-md">

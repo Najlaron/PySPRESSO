@@ -2,7 +2,7 @@ import SearchBar from "../../molecules/WorkflowLayout/SearchBar"
 import SearchedMethod from "../../molecules/WorkflowLayout/SearchedMethod"
 import WorkflowStepCard from "../../molecules/WorkflowLayout/WorkflowStepCard"
 import TabDataButton from "../../molecules/WorkflowLayout/TabDataButton"
-import { MdPlayArrow } from "react-icons/md"
+import { MdPlayArrow, MdRestartAlt } from "react-icons/md"
 import { DndContext, closestCorners, MouseSensor, useSensor, useSensors } from "@dnd-kit/core"
 import { SortableContext, arrayMove, verticalListSortingStrategy } from "@dnd-kit/sortable"
 import { restrictToVerticalAxis } from "@dnd-kit/modifiers"
@@ -29,11 +29,15 @@ function WorkflowSidebar({
     isStepDeleting,
     addedOperationId,
     isRunningAll,
-    onReorderSteps
+    onReorderSteps,
+    onRestart,
+    restartDisabled,
+    canAddOperation,
+    canEditStep,
+    runDisabled,
 }) {
     const isAddingMethod = Boolean(addedOperationId)
-    // search bar je zablokovaný pokud se přidává nějaká metoda, pokud běží krok nebo pokud se odstranuje krok
-    const isMethodActionsLocked = isAddingMethod || isStepRunning || Boolean(runningStepId) || isStepDeleting
+    const isMethodActionsLocked = !canAddOperation
     const isSingleStepRunning = isStepRunning || Boolean(runningStepId)
     const hasActiveFilter = Boolean(searchQuery.trim()) || selectedCategories.length > 0
 
@@ -45,22 +49,40 @@ function WorkflowSidebar({
         })
     )
 
-    // přesupořádá kroky po drag and drop
+    // Drag and drop
     const handleDragEnd = (event) => {
         const { active, over } = event
 
         if (!over || active.id === over.id) return
 
-        const oldIndex = workflow?.definition?.steps?.findIndex((step) => step.step_id === active.id) ?? -1
-        const newIndex = workflow?.definition?.steps?.findIndex((step) => step.step_id === over.id) ?? -1
+        const current = workflow?.definition?.steps || []
+
+        const oldIndex = current.findIndex(
+            step => step.step_id === active.id
+        )
+
+        const newIndex = current.findIndex(
+            step => step.step_id === over.id
+        )
 
         if (oldIndex < 0 || newIndex < 0) return
 
         const reorderedIds = arrayMove(
-            workflow.definition.steps.map((step) => step.step_id),
+            current.map(step => step.step_id),
             oldIndex,
             newIndex
         )
+
+        // Reordering must not move any locked operation.
+        if (
+            current.some(
+                (step, index) =>
+                    !canEditStep(step) &&
+                    reorderedIds[index] !== step.step_id
+            )
+        ) {
+            return
+        }
 
         onReorderSteps?.(reorderedIds)
     }
@@ -122,13 +144,19 @@ function WorkflowSidebar({
                                             stepNumber={idx + 1}
                                             isSelected={selectedStep?.step_id === step.step_id}
                                             handlers={{
-                                                onDelete: () => onDeleteStep(step?.step_id),
+                                                onDelete: () => onDeleteStep(step.step_id),
                                                 onSelectStep: () => onSelectStep(step),
-                                                onExecute: () => onExecuteStep(step.step_id)
+                                                onExecute: () => onExecuteStep(step.step_id),
                                             }}
                                             runningStepId={runningStepId}
                                             isRunningAll={isRunningAll}
                                             isDeleting={isStepDeleting}
+                                            editLocked={
+                                                !canEditStep(step) ||
+                                                isStepDeleting ||
+                                                isAddingMethod
+                                            }
+                                            runLocked={runDisabled}
                                         />
                                     )
                                 })}
@@ -140,14 +168,43 @@ function WorkflowSidebar({
                 {/* tlačítko pro spuštění všech metod */}
                 {/* nejde spustit, pokud už probíhá spouštění nějaké metody, nebo všech metod nebo je zrovna odstraňován nějaký krok */}
                 {workflow && (
-                    <div className="mt-auto pt-ds-lg">
-                        <button onClick={onExecuteAll}
-                            disabled={isRunningAll || isSingleStepRunning || isStepDeleting}
-                            className={`bg-espresso text-foam rounded-xl shadow-md py-ds-md text-xl font-medium
-                        flex gap-ds-md items-center justify-center w-full
-                        hover:bg-noir/90 transition duration-300 ${isRunningAll || isSingleStepRunning ? "cursor-wait bg-noir/90" : " cursor-pointer"}`}>
+                    <div className="mt-auto pt-ds-lg flex gap-ds-sm">
+                        <button
+                            onClick={onExecuteAll}
+                            disabled={runDisabled}
+                            className={`bg-espresso text-foam rounded-xl shadow-md
+                                py-ds-md text-xl font-medium
+                                flex gap-ds-md items-center justify-center flex-1 min-w-0
+                                hover:bg-noir/90 transition duration-300
+                                ${
+                                    isRunningAll || isSingleStepRunning
+                                        ? "cursor-wait bg-noir/90"
+                                        : "cursor-pointer"
+                                }`}
+                        >
                             <MdPlayArrow size="1.5rem" />
-                            <span>{isRunningAll ? "Running..." : "Run all operations"}</span>
+
+                            <span>
+                                {isRunningAll ? "Running..." : "Run all operations"}
+                            </span>
+                        </button>
+
+                        <button
+                            type="button"
+                            onClick={onRestart}
+                            disabled={restartDisabled}
+                            title={
+                                isSingleStepRunning || isRunningAll
+                                    ? "Stop and restart analysis"
+                                    : "Restart analysis"
+                            }
+                            aria-label="Restart analysis"
+                            className="shrink-0 rounded-xl border border-roast/50
+                                px-ds-md text-espresso hover:bg-crema/50
+                                disabled:opacity-40 disabled:cursor-not-allowed
+                                cursor-pointer"
+                        >
+                            <MdRestartAlt size="1.6rem" />
                         </button>
                     </div>
                 )}

@@ -46,14 +46,15 @@ function WorkflowStepCard({
     handlers: { onDelete, onSelectStep, onExecute },
     runningStepId,
     isRunningAll,
-    isDeleting
+    isDeleting,
+    editLocked = false,
+    runLocked = false,
 }) {
     const [menuOpen, setMenuOpen] = useState(false)
     const [isExpanded, setIsExpanded] = useState(false)
     const menuRef = useRef(null)
     const alreadyRun = step.status === "done"
     const isCurrentStepRunning = runningStepId === step.step_id
-    const isAnyStepRunning = Boolean(runningStepId)
     const isCorrectionCategory = operation?.categoryTags?.some((tag) => String(tag).toLowerCase() === "correction")
     const takeLong = isCorrectionCategory || ["visualizer_violin_plots", "statistics_PLSDA"].includes(operation?.id)
     const categoryTags = (operation?.categoryTags ?? []).map((tag) => String(tag).toLowerCase())
@@ -61,7 +62,16 @@ function WorkflowStepCard({
     const OperationIcon = matchingCategoryTag ? CATEGORY_ICONS[matchingCategoryTag] : ImLab
 
     // drag and drop část
-    const { attributes, listeners, setNodeRef, transform, transition } = useSortable({ id })
+    const {
+        attributes,
+        listeners,
+        setNodeRef,
+        transform,
+        transition,
+    } = useSortable({
+        id,
+        disabled: editLocked,
+    })
     const style = {
         transform: transform ? CSS.Translate.toString(transform) : undefined,
         transition,
@@ -80,10 +90,10 @@ function WorkflowStepCard({
     }, [])
 
     useEffect(() => {
-        if (isAnyStepRunning) {
+        if (editLocked) {
             setMenuOpen(false)
         }
-    }, [isAnyStepRunning])
+    }, [editLocked])
 
 
     return (
@@ -130,13 +140,13 @@ function WorkflowStepCard({
                     <div className="relative ml-ds-md" ref={menuRef}>
                         <button
                             onClick={() => {
-                                if (isAnyStepRunning) return
+                                if (editLocked) return
                                 setMenuOpen((s) => !s)
                             }}
                             aria-haspopup="true"
                             aria-expanded={menuOpen}
-                            disabled={isAnyStepRunning}
-                            className={`shrink-0 ${isAnyStepRunning ? "opacity-60" : "cursor-pointer"}`}
+                            disabled={editLocked}
+                            className={`shrink-0 ${editLocked ? "opacity-60" : "cursor-pointer"}`}
                         >
                             <HiOutlineDotsHorizontal size="1.5rem" color="341100" />
                         </button>
@@ -146,15 +156,15 @@ function WorkflowStepCard({
                             <div className="absolute right-0 w-42 bg-foam border border-roast/20 rounded shadow-md z-20 p-1">
                                 <button
                                     onClick={async () => {
-                                        if (isAnyStepRunning) return
+                                        if (editLocked) return
                                         await onDelete()
                                         setMenuOpen(false)
                                     }}
                                     className={`w-full p-ds-sm flex gap-ds-sm items-center rounded
-                                        ${isAnyStepRunning ? "opacity-60" : "hover:bg-crema/65"}
+                                        ${editLocked ? "opacity-60" : "hover:bg-crema/65"}
                                         ${isDeleting ? "cursor-wait bg-crema/65" : ""}
-                                        ${!isAnyStepRunning && !isDeleting ? "cursor-pointer" : ""}`}
-                                    disabled={isAnyStepRunning || isDeleting}
+                                        ${!editLocked && !isDeleting ? "cursor-pointer" : ""}`}
+                                    disabled={editLocked || isDeleting}
                                 >
                                     <RiDeleteBinLine size="1.25rem" color="341100" />
                                     <span className="text-base text-noir">Delete operation</span>
@@ -181,7 +191,7 @@ function WorkflowStepCard({
                         <button className={`flex items-center gap-2 px-ds-md py-1 text-espresso border-2 border-transparent  rounded-lg transition
                                         ${isCurrentStepRunning || alreadyRun || isDeleting ? "" : "cursor-pointer hover:border-espresso hover:text-noir"}`}
                             onClick={onSelectStep}
-                            disabled={isCurrentStepRunning || alreadyRun || isDeleting || isRunningAll}
+                            disabled={editLocked || alreadyRun || isDeleting}
                         >
                             <PiSliders size="1.5rem" color="713105" />
                             <span className="text-base">Parameters</span>
@@ -191,7 +201,7 @@ function WorkflowStepCard({
                         <button className={`flex items-center gap-2 px-ds-md py-1  text-espresso rounded-lg transition border-2 border-crema
                     ${(!alreadyRun && !isDeleting && !isRunningAll) ? "cursor-pointer" : ""} ${isCurrentStepRunning || isRunningAll ? "cursor-wait" : ""} ${(alreadyRun || isDeleting || isRunningAll) ? "" : "hover:bg-crema"} `}
                             onClick={onExecute}
-                            disabled={isCurrentStepRunning || alreadyRun || isDeleting || isRunningAll}
+                            disabled={runLocked || alreadyRun || isDeleting}
                         >
                             <MdPlayArrow size="1.5rem" />
                             <span className="text-base">{isCurrentStepRunning ? "Running" : alreadyRun ? "Done" : "Run"}</span>
