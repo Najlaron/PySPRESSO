@@ -14,7 +14,7 @@ Combine data import, filtering, correction, transformations, statistical analyse
 ## Features ☕
 
 - **Workflow creation:** Assemble analysis workflows and configure operations through a graphical interface.
-- **Data import:** Import compouond tables from Compound Discoverer, SCIEX OS, or PySPRESSO outputs.
+- **Data import:** Import compound tables from Compound Discoverer, SCIEX OS, or PySPRESSO outputs.
 - **Filtering and transformations:** Filter compounds based on missingness and quality criteria, and transform or scale measurements.
 - **QC-based correction:** Apply spline or LOESS/LOWESS correction to address technical variation.
 - **Statistical analysis:** Explore data using methods including PCA and PLS-DA.
@@ -30,7 +30,7 @@ Combine data import, filtering, correction, transformations, statistical analyse
 | Your goal | Recommended option |
 |---|---|
 | Use the graphical interface without installing Python or Node.js | **[Download the Windows app](https://github.com/Najlaron/PySPRESSO/releases/latest)** |
-| Add or edit Python operations, including with AI assistance, and keep working data in the project folders | **[Run from source](#run-from-source)** |
+| Add or edit Python operations, including with AI assistance| **[Run from source](#run-from-source)** |
 | Create a standalone Windows application containing your changes for yourself or others | **[Build the Windows executable](#build-executable)** |
 
 All three options provide the graphical interface and run locally on
@@ -71,8 +71,22 @@ Use the browser interface to create a workflow, import your data,
 configure operations and inspect the results. The application runs
 locally on your computer; the browser provides its interface.
 
+Click **Browse** under **Project folder** to choose where generated
+results will be stored and, optionally, change the suggested folder name.
+
+To reopen a saved analysis, select **Choose from existing workflows**.
+Use **Search location** to select the folder containing your projects.
+The last selected location is remembered in your browser.
+
 For a guided first analysis, follow the
 [coffee-data tutorial](docs/example-workflow.md).
+
+### Restart an analysis
+
+Use **Restart analysis** to stop a running operation and reset the
+analysis. This clears the processed analysis state and generated results,
+while retaining uploaded inputs, operations and saved parameter settings.
+Restart is not a pause or resume function.
 
 ### Stop and restart the application
 
@@ -106,51 +120,69 @@ and citations.
 - [Create operations with AI assistance](docs/AI-assisted-operations.md) —
   use the recommended reference files and a ready-to-copy prompt.
 
-## Where your data is stored ☕
+## Project files and storage ☕
 
-All execution options store working data locally on your computer.
-The location depends on how you run PySPRESSO.
+PySPRESSO stores all working data locally on your computer.
 
-### Packaged Windows application
+### Project outputs
 
-The Windows executable stores its working data in:
+Choose the output location when creating a project. This folder contains
+generated plots, reports, checkpoints, models and other analysis outputs.
 
-```text
-%LOCALAPPDATA%\PySPRESSO
-```
+The default output location is:
 
-This includes uploaded files, generated outputs and the local database.
+- **Windows application:** `%LOCALAPPDATA%\PySPRESSO\outputs`
+- **Running from source:** `pyspresso/outputs/` inside the downloaded repository
 
-To open this location, paste the path into the Windows File Explorer address bar.
+### Saved analysis state and uploaded inputs
 
-Working data is stored separately from the application folder, so replacing
-the application package does not delete it. Back up this directory before
-updating to a new version.
+PySPRESSO also keeps the saved analysis state in a local database and
+retains a separate copy of each project's uploaded input files. These
+copies allow the analysis to be restarted without needing the original
+source files.
 
-This location also applies to executables you build yourself.
+| Content | Windows application | Running from source |
+|---|---|---|
+| Saved analysis database | `%LOCALAPPDATA%\PySPRESSO\instance\workflows.db` | `pyspresso/instance/workflows.db` |
+| Uploaded input copies | `%LOCALAPPDATA%\PySPRESSO\uploads` | `uploads/` |
 
-### Running from source
+Source paths are relative to the repository root. Executables you build
+yourself use the same storage locations as the downloaded Windows app.
 
-When running directly from source, files are stored relative to the
-project root—the folder containing `frontend` and `pyspresso`:
+### Cleanup and backups
 
-| Content | Location |
-|---|---|
-| Uploaded files | `uploads/` |
-| Analysis outputs and reports | `pyspresso/outputs/` |
-| Local database | `pyspresso/instance/workflows.db` |
-| Python operations | `pyspresso/pyspresso_app/operations/` |
+Each project has its own uploaded input copies. Large datasets,
+checkpoints and generated results can therefore consume considerable
+disk space.
 
-Back up your working data and custom operation files before replacing
-or deleting your source folder.
+Use **Delete project** inside PySPRESSO to remove an analysis and its
+associated files. Deleting only its output folder in File Explorer
+leaves the saved database record and uploaded copies behind. Such projects
+are marked as having a missing or unavailable output folder.
+
+Before updating or backing up the application, close PySPRESSO and copy
+both its database/upload storage and your project output folders.
+Replacing the executable's application folder does not remove saved
+working data.
+
+When running from source, also back up custom operation files before
+replacing or deleting the source folder.
+
+### Sharing an analysis
+
+Share the input files and an exported workflow template so another user
+can run the analysis in their own installation.
+
+An output folder alone is not a complete, portable saved project.
+The project browser lists analyses registered in the current
+installation's database.
 
 <a id="run-from-source"></a>
 
 ## Run from source (Windows) ☕
 
 Use this option to run PySPRESSO directly from its source code and add
-or edit custom operations. Working data remains in the project folders
-described above.
+or edit custom operations. 
 
 The frontend is built during setup and served by the Python backend,
 so only one terminal is needed when running the application.
@@ -159,8 +191,9 @@ so only one terminal is needed when running the application.
 
 Install these tools before starting:
 
-- [Python](https://www.python.org/downloads/), including pip
-- [Node.js](https://nodejs.org/en/download), including npm
+- [Python](https://www.python.org/downloads/) **3.12**, including pip
+  and Tcl/Tk support for native file dialogs.
+- [Node.js](https://nodejs.org/en/download) **22.12 or newer**, including npm.
 
 ### 1. Download the source
 
@@ -184,7 +217,7 @@ address bar and press **Enter**.
 Create a dedicated Python environment and install the backend dependencies:
 
 ```powershell
-python -m venv .venv
+py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install --upgrade pip
 .\.venv\Scripts\python.exe -m pip install -r .\pyspresso\requirements.txt
 ```
@@ -199,7 +232,9 @@ cd ..
 ```
 
 Wait for each command to finish successfully before continuing.
-These setup steps are needed only for the initial installation.
+These steps are not needed for each launch. Repeat dependency installation
+and the frontend build when updating the source code if dependencies or
+the interface have changed.
 
 ### 3. Start PySPRESSO
 
@@ -270,15 +305,17 @@ and packages the application into a standalone Windows folder.
 
 > [!NOTE]
 > Building an executable is optional when running from source.
-> A self-built executable stores working data in
-> `%LOCALAPPDATA%\PySPRESSO`, just like the downloaded Windows application.
+> A self-built executable stores its database and uploaded input copies
+> under `%LOCALAPPDATA%\PySPRESSO`, just like the downloaded Windows app.
+> Generated results use the selected project output location.
 
 ### Requirements
 
 Install these tools before building:
 
-- [Python](https://www.python.org/downloads/), including pip
-- [Node.js](https://nodejs.org/en/download), including npm
+- [Python](https://www.python.org/downloads/) **3.12**, including pip
+  and Tcl/Tk support for native file dialogs.
+- [Node.js](https://nodejs.org/en/download) **22.12 or newer**, including npm.
 
 ### 1. Download the source
 
@@ -303,7 +340,7 @@ Open PowerShell in the project root—the folder containing
 If you have not already created the `.venv` environment, run:
 
 ```powershell
-python -m venv .venv
+py -3.12 -m venv .venv
 ```
 
 Then run:
